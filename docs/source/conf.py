@@ -50,15 +50,30 @@ extensions = [
     "sphinx.ext.viewcode",
     "sphinx.ext.mathjax",
     "sphinx_design",
+    "myst_nb",
 ]
 
 templates_path = ["_templates"]
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints", "jupyter_execute"]
 
-# The suffix(es) of source filenames.
+# The suffix(es) of source filenames. `myst_nb` registers ".ipynb" itself.
 source_suffix = {
     ".rst": "restructuredtext",
 }
+
+# -- MyST-NB (case-study notebooks) ---------------------------------------------
+# https://myst-nb.readthedocs.io/en/latest/configuration.html
+#
+# The notebooks in `case_studies/` need a GPU, external data and long model
+# fits, so they are never executed by the docs build: they are generated
+# and executed locally by `case_studies/build_notebooks.sh`, and committed
+# with their outputs, which are rendered as stored.
+nb_execution_mode = "off"
+# Merge consecutive stdout/stderr chunks (e.g. the per-iteration EM log)
+# into a single output block.
+nb_merge_streams = True
+# `$...$` / `$$...$$` math in the notebooks' markdown cells.
+myst_enable_extensions = ["dollarmath"]
 
 # The master toctree document.
 root_doc = "index"
