@@ -24,9 +24,6 @@ markers), or download the notebook.
       (2019–2020), with standard errors and monthly PM10 maps predicted on
       a regular grid.
 
-      +++
-      :download:`Download notebook <case_studies/LRSSM_agri_PM10_PM25.ipynb>`
-
    .. grid-item-card:: GRINS: CPU vs GPU benchmark
       :link: case_studies/LRSSM_grins_PM10_benchmark
       :link-type: doc
@@ -34,8 +31,9 @@ markers), or download the notebook.
       The same PM10 model over Italy (2023) fitted on CPU and GPU for three
       mesh sizes, comparing EM runtimes and fit quality.
 
-      +++
-      :download:`Download notebook <case_studies/LRSSM_grins_PM10_benchmark.ipynb>`
+Download the notebooks:
+:download:`LRSSM_agri_PM10_PM25.ipynb <case_studies/LRSSM_agri_PM10_PM25.ipynb>`,
+:download:`LRSSM_grins_PM10_benchmark.ipynb <case_studies/LRSSM_grins_PM10_benchmark.ipynb>`.
 
 .. toctree::
    :hidden:
