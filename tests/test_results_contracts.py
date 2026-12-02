@@ -19,7 +19,6 @@ from tests.test_lrssm import _build_model, _options
 from tests._synthetic import make_panel_gdf, make_square_mesh
 
 # Fits deliberately stop at max_iter (tol_relat=1e-12) to keep runtime fixed.
-pytestmark = pytest.mark.filterwarnings("ignore:The EM algorithm reached max_iter:RuntimeWarning")
 
 DTYPES = pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64], ids=["float32", "float64"])
 
