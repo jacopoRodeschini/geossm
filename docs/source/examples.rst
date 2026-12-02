@@ -90,6 +90,14 @@ Case studies
 -------------
 
 The `case_studies/ <https://github.com/jacopoRodeschini/geossm/tree/develop/case_studies>`_
-directory contains larger, applied scripts (e.g. a PM10 air-quality
-analysis) that combine several of the pieces above on a full dataset,
-closer to a real analysis than a minimal example.
+directory contains larger, applied scripts that combine several of the
+pieces above on a full dataset, closer to a real analysis than a minimal
+example. The following are rendered as executed notebooks, with the code,
+the explanation and the outputs on one page (see :doc:`case_studies`):
+
+- :doc:`case_studies/LRSSM_agri_PM10_PM25`
+  -- bivariate PM10 / PM2.5 model for Lombardy, with standard errors and
+  monthly PM10 maps predicted on a grid.
+- :doc:`case_studies/LRSSM_grins_PM10_benchmark`
+  -- PM10 over Italy fitted on CPU and GPU for three mesh sizes, comparing
+  runtimes and fit quality.

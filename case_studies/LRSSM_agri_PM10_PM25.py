@@ -1,43 +1,92 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Created on Tue Feb 10 13:38:28 2026
+# @author: jacopo
 
-@author: jacopo
-"""
+# %% [markdown]
+# # Agrimonia: bivariate PM10 / PM2.5 model for Lombardy
+#
+# This case study fits a bivariate low-rank state-space model
+# ({class}`~geossm.stmodel.LRStateSpaceModel`) to daily $PM_{10}$ and
+# $PM_{2.5}$ concentrations measured by the air-quality stations of the
+# Lombardy region (Italy), and then uses the fitted model to map $PM_{10}$
+# on a regular grid covering the region.
+#
+# The workflow covers every step of a typical analysis:
+#
+# 1. load the station data (bundled with geossm) and a gridded dataset of
+#    covariates (downloaded from Zenodo);
+# 2. prepare the covariates and filter the observations;
+# 3. define one regression formula per pollutant and build the model;
+# 4. build one finite-element mesh per pollutant and attach an SPDE
+#    Matérn covariance ({class}`~geossm.covmodel.SPDEApproxCov`) to each;
+# 5. estimate the parameters with the EM algorithm, then their standard
+#    errors;
+# 6. predict at every grid cell and plot monthly $PM_{10}$ maps.
+#
+# ```{note}
+# This notebook was executed on a GPU (`backend="gpu"`) and its outputs
+# are stored as shown; the documentation build does not re-run it.
+# The source is the script
+# [`case_studies/LRSSM_agri_PM10_PM25.py`](https://github.com/jacopoRodeschini/geossm/blob/develop/case_studies/LRSSM_agri_PM10_PM25.py).
+# To run it on a CPU-only machine, change `backend="gpu"` to
+# `backend="cpu"` when the model is built.
+# ```
 
-# %% [imports] 
+# %% [markdown]
+# ## Setup
+#
+# JAX options are process-wide and must be set **before** JAX is imported
+# (see {doc}`/user_guide/jax_configuration`). Here GPU memory is allocated
+# on demand instead of being reserved up front, and compiled kernels are
+# cached on disk so later runs skip most of the compilation time.
+
+# %%
+import os
 
 # set environment variables for JAX
-import os
 os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", 
-    os.path.expanduser("~/.cache/jax"))  # reuse compiled kernels
-# os.environ["JAX_PLATFORMS"] = "cpu"
+os.environ.setdefault("JAX_COMPILATION_CACHE_DIR",
 
+# [optional] reuse compiled kernels
+os.path.expanduser("~/.cache/jax"))
+
+from pathlib import Path
+import numpy as np
 import matplotlib.pyplot as plt
 from shapely.geometry import Point
-import numpy as np
 
 import pandas as pd
 import geopandas as geodf
 from geossm import datasets as df
 from geossm.stmodel import LRStateSpaceModel as lrssm
 from geossm.covmodel import SPDEApproxCov
-from pathlib import Path
 
 
-# %% Download the the GRIDDED agrimonia dataset from zenodo repository
-# This dataset is useful to make prediction at pixel level 
+# %% [markdown]
+# ## Data
+#
+# ### Gridded covariates (for prediction)
+#
+# Predictions are made on the grid of the Agrimonia gridded dataset, which
+# is too large to ship with the package. Download
+# `AGC_Dataset_v_3_0_0.csv` from Zenodo
+# (<https://zenodo.org/records/7956006>) and either save it as
+# `~/Downloads/AGC_Dataset_v_3_0_0.csv` or point the `AGC_DATASET_PATH`
+# environment variable at it.
+#
+# Non-numeric columns are dropped, since the prediction step only needs
+# the numeric covariates. Each row is then turned into a point geometry
+# (longitude, latitude in WGS 84).
 
-# link: https://zenodo.org/records/7956006
-
-# Set the path
-agri_path = Path('~').expanduser() / Path('Downloads/AGC_Dataset_v_3_0_0.csv')
+# %%
+# Set the path (override with the AGC_DATASET_PATH environment variable)
+agri_path = Path(
+    os.environ.get("AGC_DATASET_PATH", "~/Downloads/AGC_Dataset_v_3_0_0.csv")
+).expanduser()
 
 # Load the file
 agri_grid = pd.read_csv(agri_path, na_values=[
-                    "      NaN", "        NA", "", "NA", "null", "-", '       NA'])
+                            "      NaN", "        NA", "", "NA", "null", "-", '       NA'], low_memory=False)
 agri_grid['time'] = pd.to_datetime(agri_grid['Time'], format="%Y-%m-%d")
 
 # Remove columns with object type (non-numeric) to avoid issues during prediction
@@ -51,16 +100,35 @@ agri_grid["geometry"] = [Point(p[0], p[1]) for p in ct]  # (x,y) = (lat,lon)
 # Create the geopandas dataset
 agri_grid = geodf.GeoDataFrame(agri_grid, crs=4326)
 
-# %% Load the point-wise agrimonia dataset
+# %% [markdown]
+# ### Station data (for estimation)
+#
+# The station-level Agrimonia dataset is bundled with geossm and is loaded
+# with {func}`geossm.datasets.load_dataset`, together with the boundary of
+# Lombardy. Both are projected to UTM zone 32N (EPSG:32632), so distances,
+# and therefore the mesh and the covariance range, are in metres.
 
-# Import the Lombardy shape file
+# %%
+# Import agrimonia dataset and its shape file
 agri_points, shape = df.load_dataset("agrimonia")
 
 # project to meters (EPSG:32632) for distance-based operations
 agri_points = agri_points.to_crs(epsg=32632)
 shape = shape.to_crs(epsg=32632)
 
-# %% Add season dummy 
+# %% [markdown]
+# ### Derived covariates and filtering
+#
+# A few categorical covariates are derived from the raw variables: the
+# season (from the date), a two-level `rain` indicator (from the
+# precipitation-type code `WE_precipitation_t`) and a coarse land-use
+# class. The `urban` class is only used on the prediction grid.
+#
+# Stations above the 96th percentile of altitude (mountain stations,
+# whose behaviour differs from the plain) are removed. The same altitude
+# threshold `thr` is applied to the prediction grid later on.
+
+# %% Add derived covariates and filter the stations
 def get_season(date):
     month = date.month
     if month in [12, 1, 2]:
@@ -93,17 +161,22 @@ agri_points["season"] = agri_points["time"].apply(get_season)
 agri_points["rain"] = agri_points["WE_precipitation_t"].apply(rain)
 
 thr = agri_points['Altitude'].quantile(0.96)
-agri_points["mask_altitude"] = agri_points["Altitude"].apply(lambda x: mask_altitude(x, thr)) 
+agri_points["mask_altitude"] = agri_points["Altitude"].apply(lambda x: mask_altitude(x, thr))
 
-# %% drop station altitude < thr
+# drop stations with altitude above thr
 agri_points = agri_points[agri_points["mask_altitude"]].copy()
 
-# %% Cut the dataset from 2019 to 2020
+# %% [markdown]
+# The analysis is restricted to the two years 2019–2020. Concentrations
+# of at most 1 µg/m³ are set to missing: these are below the detection
+# limit and would become large negative outliers after the log transform.
+
+# %%  Cut the dataset from 2019 to 2020
 tmin = np.datetime64("2019-01-01")
 tmax = np.datetime64("2020-12-31")
 agri_points = agri_points[(agri_points["time"] >= tmin) & (agri_points["time"] <= tmax)].copy()
 
-# Avoid log-issues problems with the log transformation, we also remove the 0.1 percentile of the AQ_pm10 variable
+# Avoid problems with the log transformation: set values <= 1 µg/m³ to NaN
 index = agri_points[agri_points["AQ_pm10"] <= 1].index
 agri_points.loc[index, "AQ_pm10"] = np.nan
 
@@ -111,27 +184,56 @@ index_pm2_5 = agri_points[agri_points["AQ_pm25"] <= 1].index
 agri_points.loc[index_pm2_5, "AQ_pm25"] = np.nan
 
 
-# %% define the domain
+# %% [markdown]
+# The spatial domain of the model is the convex hull of the stations,
+# enlarged by a 1 km buffer.
+
+# %%
 from shapely.ops import unary_union
 domain = unary_union(agri_points["geometry"]).convex_hull.buffer(1e3)
 
 
-# %% Build the model
+# %% [markdown]
+# ## Model
+#
+# Both pollutants are modelled on the log scale and share the same set of
+# covariates: altitude, season, rain, and standardized meteorological
+# (temperature, wind speed, boundary-layer height, relative humidity,
+# precipitation type), land (leaf-area index of high vegetation) and
+# emission (NH₃, NOₓ)
+# variables. `standardize(...)` is applied inside the formula, so the
+# same scaling is reused when the model predicts on new data.
+#
+# Passing two formulas creates a bivariate model, with one latent spatial
+# field per pollutant. The model runs on the GPU in single precision
+# (`float32`).
+
+# %%
 import jax.numpy as jnp
 
-rhs = """1 + Altitude + season + rain + standardize(WE_temp_2m) + standardize(WE_wind_speed_10m_max) + 
+rhs = """1 + Altitude + season + rain + standardize(WE_temp_2m) + standardize(WE_wind_speed_10m_max) +
 standardize(WE_blh_layer_max) + standardize(WE_rh_mean) + standardize(LA_hvi) +
 standardize(EM_nh3_sum) + standardize(EM_nox_sum) + standardize(WE_precipitation_t)"""
 
 formulas = ["np.log(AQ_pm10) ~ " + rhs, "np.log(AQ_pm25) ~ " + rhs]
 
 model = lrssm(
-    agri_points, formulas, 
+    agri_points, formulas,
     verbose=True, domain=[domain, domain], dtype=jnp.float32, backend="gpu")
 
 print(model)
 
-# %% Build the mesh for the AQ_pm10 observed variable
+# %% [markdown]
+# ### Meshes and covariance functions
+#
+# Each pollutant gets its own mesh, built by
+# {func}`~geossm.covmodel.buildMesh2d` from the stations that observe it.
+# `lowrank=0.75` sets the number of mesh vertices to 75 % of the number of
+# stations, which is the dimension of the low-rank latent state. On each
+# mesh an SPDE approximation of the Matérn covariance
+# ({class}`~geossm.covmodel.SPDEApproxCov`) is set up.
+
+# %% Build meshes and covariance functions
 from geossm.covmodel import buildMesh2d
 
 names = ["AQ_pm10", "AQ_pm25"]
@@ -139,8 +241,8 @@ cov_funs = {(name): None for name in names}
 
 for pt, n in zip(model.points, names):
     points = pt
-    mesh_io, poly = buildMesh2d(points, lowrank=0.75, gradation=1.5, 
-        domain = domain, offset=1e4, anchor_spacing=1, eps=0.05)
+    mesh_io, poly = buildMesh2d(points, lowrank=0.75, gradation=1.5,
+        domain = domain, offset=1e4, anchor_spacing=1.1, eps=0.05)
 
     # build the latent covariance function on the mesh, then attach it to the model
     cov_fun = SPDEApproxCov(latlon=False).setup(mesh_io, domain=[domain])
@@ -162,59 +264,105 @@ shape.boundary.plot(ax=ax[1], color="black", linewidth=1)
 ax[1].set_aspect("equal")
 ax[1].grid(True, linestyle="--", alpha=0.8)
 
-# %% Estimate the Model (default estimation options)
+# %% [markdown]
+# ## Estimation
+#
+# The covariance functions are attached with `model.setup(...)`, and the
+# parameters are estimated by the EM algorithm. {class}`~geossm.stmodel.FitOptions`
+# caps the run at 50 iterations and stops earlier once the change of the
+# log-likelihood per observed value, $|\ell_k - \ell_{k-1}| / n_{obs}$,
+# falls below $10^{-3}$.
+
+# %% fit the model
 from geossm.stmodel import FitOptions
 
+# Setup the model with the covariance functions for each observed variable
 model = model.setup(cov_fun=[cov_funs["AQ_pm10"], cov_funs["AQ_pm25"]])
 
-opt = FitOptions(max_iter=50, tol_relat=1e-3)
+# Set the options for the fitting procedure
+opt = FitOptions(max_iter=50, tol_relat=1e-4)
 results = model.fit(options=opt)
-print(results)  # resutls.summary()
+print(results)
 
 
-# %% Compute the covariance matrix of the estimated parameters
-# it's optional since it requires the computation of the hessian
-# It can takes a while
+# %% [markdown]
+# ### Standard errors
+#
+# EM returns point estimates only. `compute_cov_params()` computes the
+# covariance matrix of the estimates from the Hessian of the
+# log-likelihood, which adds standard errors, *p*-values and confidence
+# intervals to the summary. This step is optional and is the most
+# expensive one in this notebook. `to_latex()` exports the same table for
+# a paper.
+
+# %%
+# Optional since it requires the computation of the hessian
 results.compute_cov_params()
 print(results)  # results.summary()
-print(results.to_latex())
 
-# %% Set the agri_grid dataset for prediction
+# %% [markdown]
+# ## Prediction on the grid
+#
+# The grid is prepared in the same way as the station data: the same
+# projection, the same derived covariates and the same altitude mask.
 
-# project to meters (EPSG:32632) for distance-based operations 
-agri_grid = agri_grid.to_crs(epsg=32632)  
+# %%
+# project to meters (EPSG:32632) for distance-based operations
+agri_grid = agri_grid.to_crs(epsg=32632)
 agri_grid['rain'] = agri_grid['WE_precipitation_t'].apply(rain)
 agri_grid['urban'] = agri_grid['LA_land_use'].apply(urban)
 agri_grid['season'] = agri_grid['time'].apply(get_season)
 agri_grid['mask_altitude'] = agri_grid['Altitude'].apply(lambda x: mask_altitude(x, thr))  # apply the altitude mask
-agri_grid = agri_grid[agri_grid['mask_altitude']].copy()  
-# %% Model prediction 
-# Compute the prediction at the agri_grid points (pixel level)
+agri_grid = agri_grid[agri_grid['mask_altitude']].copy()
+
+# %% [markdown]
+# `get_prediction` predicts at every grid cell and time step.
+# `back_transform` then maps the predictions from the log scale back to
+# µg/m³ by applying the inverse transform ($\exp$) to each pollutant.
+
+# %%
 import jax.numpy as jnp
+
+# Compute the prediction at the agri_grid points (pixel level)
 prediction = results.get_prediction(agri_grid, verbose=True)
 
-prediction = prediction.back_transform(g_invs=[jnp.exp, jnp.exp ])  # back-transform the predicted values to the original scale
-results = results.back_transform(g_invs=[jnp.exp,jnp.exp ]) 
+# Back-transform the predicted values to the original scale (since we used log transformation)
+prediction = prediction.back_transform(g_invs=[jnp.exp, jnp.exp])
+
+# Back-transform the predicted values to the original scale (since we used log transformation)
+results = results.back_transform(g_invs=[jnp.exp, jnp.exp])
 print(prediction)
 
-# %% Plot the results using imshow (for each time step)
+# %% [markdown]
+# ### Monthly PM10 maps
+#
+# The back-transformed $PM_{10}$ predictions are averaged by month over
+# the first 365 days of the prediction period (2019) and drawn as a
+# raster. Cells outside the model support, cells outside Lombardy, and
+# the 0.1 % largest predictions (which are inflated by the exponential
+# back-transform) are left blank.
+
+# %%
 from matplotlib.colors import Normalize
 from pyproj import Transformer
 
+# time lenght
 T = len(prediction.timestamps[0])
+
+# number of points
 n0 = len(prediction.points[0])
 
 # Get the mask of the points that are inside the domain for each time step
 mask = np.tile(prediction.in_support[:n0], T)
 
-# Applt the mask to the predicted values and reshape to (n_points, n_time_steps)
-y_pred = prediction.y_pred_back_list[0].flatten(order='F') 
+# Apply the mask to the predicted values and reshape to (n_points, n_time_steps)
+y_pred = prediction.y_pred_back_list[0].flatten(order='F')
 y_pred[~mask] = np.nan
-y_pred = y_pred.reshape(prediction.y_pred_list[0].shape, order='F')  # Reshape back to (n_points, n_time_steps)
+y_pred = y_pred.reshape(prediction.y_pred_list[0].shape, order='F')
 
 # remove exp artefacts by replacing values above the 99.9th percentile with NaN
-index = np.where(y_pred > np.nanquantile(y_pred, 0.999)) 
-y_pred[index] = np.nan 
+index = np.where(y_pred > np.nanquantile(y_pred, 0.999))
+y_pred[index] = np.nan
 
 month_ranges = [
     (0, 31, "January"),

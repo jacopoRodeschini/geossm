@@ -111,6 +111,7 @@ Project links
    :hidden:
 
    examples
+   case_studies
 
 .. toctree::
    :maxdepth: 2

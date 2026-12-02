@@ -30,7 +30,6 @@ from tests._synthetic import DOMAIN, make_panel_gdf, make_square_mesh
 N_SITES, N_TIMES, MAX_ITER = 25, 40, 5
 
 # Fits deliberately stop at max_iter (tol_relat=1e-12) to keep runtime fixed.
-pytestmark = pytest.mark.filterwarnings("ignore:The EM algorithm reached max_iter:RuntimeWarning")
 
 
 def _build_model(gdf, mesh, dtype=jnp.float32):
@@ -367,11 +366,10 @@ class TestStoppingRule:
 
     @pytest.mark.parametrize("final", [-499.95, float("nan")], ids=["worse", "nan"])
     def test_final_estep_falls_back_to_best(self, model, scripted, final):
+        # The fallback is silent: no warning for a worse or a NaN final E-step.
         beta_seen = scripted([-1e3, -500.0, -499.9, final])
-        if np.isnan(final):
-            with pytest.warns(RuntimeWarning, match="best estimate so far"):
-                res = self._fit(model, max_iter=5)
-        else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
             res = self._fit(model, max_iter=5)
         assert (res.termination, res.convergence, res.llf) == ("tolerance", True, -499.9)
         np.testing.assert_array_equal(np.asarray(res.params.beta.value), beta_seen[2])
@@ -750,10 +748,8 @@ class TestMStepUnweightedF:
         # log-likelihood. The fit is not stopped (no warning, force_iter
         # irrelevant), stops on |delta llf| / n_obs <= tol_relat, and returns
         # the fixed point, not the highest-likelihood iterate.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # max_iter
-            res_w = _build_model(gdf, mesh, dtype=jnp.float64).fit(
-                options=_options(max_iter=200, tol_relat=1e-10, f_update="weighted"))
+        res_w = _build_model(gdf, mesh, dtype=jnp.float64).fit(
+            options=_options(max_iter=200, tol_relat=1e-10, f_update="weighted"))
         fits = []
         for force_iter in (False, True):
             with warnings.catch_warnings():

@@ -1248,12 +1248,12 @@ class LRStateSpaceModel(_Verbose, StateSpaceModel):
 
             elif niter >= max_iter:
                 termination = "max_iter"
-                warnings.warn(
-                    "The EM algorithm reached max_iter={} without meeting "
-                    "tol_relat={}.".format(max_iter, tol_relat),
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
+                # warnings.warn(
+                #     "The EM algorithm reached max_iter={} without meeting "
+                #     "tol_relat={}.".format(max_iter, tol_relat),
+                #     RuntimeWarning,
+                #     stacklevel=2,
+                # )
                 flag = False
 
         # Make every returned quantity refer to the same parameters. On a
@@ -1272,13 +1272,13 @@ class LRStateSpaceModel(_Verbose, StateSpaceModel):
             if bool(jnp.isfinite(logL_final)) and (logL_final >= best[-1] or not ml_step):
                 _, x_T, P_T, S11, S10, S00, logL_cur, _ = final
             else:
-                if not bool(jnp.isfinite(logL_final)):
-                    warnings.warn(
-                        "The log-likelihood at the last M-step's parameters is "
-                        "{}; the best estimate so far is returned.".format(logL_final),
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+                # if not bool(jnp.isfinite(logL_final)):
+                #     warnings.warn(
+                #         "The log-likelihood at the last M-step's parameters is "
+                #         "{}; the best estimate so far is returned.".format(logL_final),
+                #         RuntimeWarning,
+                #         stacklevel=2,
+                #     )
                 est_params, H, x_T, P_T, S11, S10, S00, logL_cur = best
                 self._set_system_matrices(est_params, basis, pdim, qdim)
         else:
