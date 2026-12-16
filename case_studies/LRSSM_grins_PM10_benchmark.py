@@ -147,7 +147,7 @@ for lr in lowrank:
                     min_angle=10, return_info=False)
 
     # Matérn SPDE covariance on the mesh (initial values: nu=1, var=1)
-    cov_fun = matern_spde(latlon=False, nu=1, var=1, rescale=4)
+    cov_fun = matern_spde(latlon=False)
     cov_fun = cov_fun.setup(mesh_io, domain=polygons)
     cov_funcs.append(cov_fun)
 

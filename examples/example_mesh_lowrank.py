@@ -6,12 +6,11 @@
 
 # %% [Imports]
 
-import numpy as np
 import matplotlib.pyplot as plt
-
+import numpy as np
 import shapely
-from shapely.geometry import MultiPoint
 
+from geossm.covmodel.covmodels import FEMSolver
 from geossm.covmodel.utils import buildMesh2d
 
 # %% Create a set of observed locations with an inhomogeneous density:
@@ -32,48 +31,56 @@ points = np.clip(np.vstack([pts_cluster, pts_background]), 0, 1)
 # %% Build a "full" mesh (one vertex density everywhere, like inla.mesh.2d
 # without any thinning)
 
-mesh_full, boundary_full = buildMesh2d(points, offset=0.1, lowrank=1.0, anchor_spacing=0.2)
+mesh_full, boundary_full = buildMesh2d(points, offset=0.2, 
+    lowrank=1.0, anchor_spacing=0.3, gradation=1)
 print(f"full mesh: {len(mesh_full.points)} vertices")
 
 
-mesh_lr, _ = buildMesh2d(points, offset=0.1, lowrank=0.3, anchor_spacing=0.2)
+mesh_lr, _ = buildMesh2d(points, offset=0.2, 
+    lowrank=0.3, anchor_spacing=0.3, gradation=1)
 print(f"low-rank mesh: {len(mesh_lr.points)} vertices")
 
+# Wrap the meshes in a FEMSolver
+fem_full = FEMSolver(mesh_full, domain=domain)
+fem_lr = FEMSolver(mesh_lr, domain=domain)
 
-# %% Plot: observed points, full mesh, low-rank mesh, grid mesh, and the
-# penalized (data-overlapping) mesh
 
-def isinner(p, poly):
-    return poly.contains(shapely.geometry.Point(p))
+# %% Plot: observed points, full mesh and low-rank mesh
 
-x, y = boundary_full.exterior.xy
+xb, yb = boundary_full.exterior.xy
 xd, yd = domain.exterior.xy
 
-fig, axs = plt.subplots(1, 3, figsize=(18, 6), sharex=True, sharey=True)
+fig, axs = plt.subplots(1, 3, figsize=(18, 6.5), sharex=True, sharey=True)
 
-axs[0].plot(points[:, 0], points[:, 1], "x", markersize=3)
-
+# Observed points, with the domain and the mesh boundary as reference
+axs[0].plot(points[:, 0], points[:, 1], "x", color="tab:blue", markersize=3, label="Observed points")
+axs[0].plot(xb, yb, "--r", alpha=0.5, label="Buffer boundary (offset=0.1)")
+axs[0].plot(xd, yd, "-", color="orange", label="Domain")
 axs[0].set_title(f"Observed points (n={len(points)})")
+axs[0].set_xlabel("X-coordinate")
+axs[0].set_ylabel("Y-coordinate")
+axs[0].legend(loc="upper right")
+axs[0].grid(True, linestyle=":", alpha=0.6)
 
-axs[1].triplot(
-    mesh_full.points[:, 0], mesh_full.points[:, 1],
-    mesh_full.cells_dict["triangle"], linewidth=0.5,
-)
-axs[1].set_title(f"Full mesh ({sum(isinner(p, domain) for p in mesh_full.points)} vertices)")
-
-axs[2].triplot(
-    mesh_lr.points[:, 0], mesh_lr.points[:, 1],
-    mesh_lr.cells_dict["triangle"], linewidth=0.5,
-)
-axs[2].set_title(f"Low-rank mesh, lowrank=0.3 ({sum(isinner(p, domain) for p in mesh_lr.points)} vertices)")
+for ax, fem, name in [
+    (axs[1], fem_full, "Full mesh, lowrank=1.0"),
+    (axs[2], fem_lr, "Low-rank mesh, lowrank=0.3"),
+]:
+    n_inner = int(np.sum(fem.inner))
+    n_outer = int(np.sum(~fem.inner))
+    fem.plot_mesh(
+        ax=ax,
+        title=f"{name}\n{n_inner} inner + {n_outer} outer vertices",
+        alpha_vertex=0.8,
+    )
+    ax.legend(loc="upper right", fontsize="small")
 
 for ax in axs:
     ax.set_aspect("equal")
 
-for ax in axs:
-    ax.plot(x, y, color="red", linewidth=0.7)
-    ax.plot(xd, yd, color="black", linewidth=1)
-
 plt.tight_layout()
 plt.show()
 plt.close()
+
+# save it in png format
+fig.savefig("example_mesh_lowrank.png", dpi=150)
