@@ -16,7 +16,7 @@
 # stations for 2023.
 #
 # ```{note}
-# This notebook requires a GPU and was executed on one, with its outputs
+# The script runs on the CPU alone when no GPU is detected, with its outputs
 # stored as shown; the documentation build does not re-run it. Timings
 # depend on the hardware. The source is the script
 # [`case_studies/LRSSM_grins_PM10_benchmark.py`](https://github.com/jacopoRodeschini/geossm/blob/develop/case_studies/LRSSM_grins_PM10_benchmark.py).
@@ -54,7 +54,7 @@ import jax
 
 # 64-bit mode must be enabled before any JAX array is created
 # (geossm does not switch it on itself).
-jax.config.update("jax_enable_x64", True)
+# jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 from shapely import ops
@@ -73,8 +73,6 @@ try:
     has_gpu = bool(jax.devices("gpu"))
 except RuntimeError:
     has_gpu = False
-
-assert has_gpu, "No GPU device found: this example requires a GPU device to run."
 
 # %% [markdown]
 # ## Data
@@ -147,7 +145,7 @@ for lr in lowrank:
                     min_angle=10, return_info=False)
 
     # Matérn SPDE covariance on the mesh (initial values: nu=1, var=1)
-    cov_fun = matern_spde(latlon=False, nu=1, var=1, rescale=4)
+    cov_fun = matern_spde(latlon=False)
     cov_fun = cov_fun.setup(mesh_io, domain=polygons)
     cov_funcs.append(cov_fun)
 
@@ -204,75 +202,99 @@ backends = ["cpu", "gpu"] if has_gpu else ["cpu"]
 # Set the options for the fitting procedure
 opt = FitOptions(max_iter=50, tol_relat=1e-4, verbose=False)
 
+# run type 
+rtype = ['first', 'warmup']
+
 # Store the results in a dict of dictionaries, one for each lowrank and backend
-records = {lr: {} for lr in lowrank}
-for cov_fun, lr in zip(cov_funcs, lowrank):
-    temp = {backend: {} for backend in backends}
-    for backend in backends:
+records = {tp: {lr: {} for lr in lowrank} for tp in rtype}
 
-        # Create the LRSSM model with the specified backend and data
-        #   df: dataframe with the data to fit the model
-        #   formulas: list of formulas to define the fixed effects in the model
-        #   domain: list of polygons defining the spatial domain of the model
-        #   verbose: boolean to print the model summary
-        #   backend: backend used for the fitting procedure (cpu or gpu)
-        #   dtype: data type used for the fitting procedure (float32 or float64)
+for tp in rtype:
+    for cov_fun, lr in zip(cov_funcs, lowrank):
+        temp = {backend: {} for backend in backends}
+        for backend in backends:
 
-        # from a list of polygons to a multiploygon
-        union = ops.unary_union(polygons)
-        model = lrssm(
-            df=gdfpm10_train,
-            formulas=[formula],
-            domain=[union],
-            verbose=False, backend=backend, dtype=jnp.float32)
+            # Create the LRSSM model with the specified backend and data
+            #   df: dataframe with the data to fit the model
+            #   formulas: list of formulas to define the fixed effects in the model
+            #   domain: list of polygons defining the spatial domain of the model
+            #   verbose: boolean to print the model summary
+            #   backend: backend used for the fitting procedure (cpu or gpu)
+            #   dtype: data type used for the fitting procedure (float32 or float64)
+
+            # from a list of polygons to a multiploygon
+            union = ops.unary_union(polygons)
+            model = lrssm(
+                df=gdfpm10_train,
+                formulas=[formula],
+                domain=[union],
+                verbose=False, backend=backend, dtype=jnp.float32)
 
 
-        # Set up the model cov.
-        model = model.setup(cov_fun=[cov_fun])
-        # print(model)
+            # Set up the model cov.
+            model = model.setup(cov_fun=[cov_fun])
+            # print(model)
 
-        # Fit the model using the EM algorithm with the specified options
-        results = model.fit(options=opt)
+            # Fit the model using the EM algorithm with the specified options
+            results = model.fit(options=opt)
 
-        # Store the results in a dictionary
-        temp[backend] = dict({
-                "backend": backend,
-                "lowrank": lr,
-                "tsim_estep": float(results.runtime_tot_estep),
-                "tsim_mstep": float(results.runtime_tot_mstep),
-                "ttot": float(results.runtime_tot_estep + results.runtime_tot_mstep),
-                "mse": float(results.mse()),
-                'llf': float(results.llf),
-                'params': results.params,
-        })
+            # Store the results in a dictionary
+            temp[backend] = dict({
+                    "backend": backend,
+                    "lowrank": lr,
+                    "tsim_estep": float(results.runtime_tot_estep),
+                    "tsim_mstep": float(results.runtime_tot_mstep),
+                    "ttot": float(results.runtime_tot_estep + results.runtime_tot_mstep),
+                    "mse": float(results.mse()),
+                    'llf': float(results.llf),
+                    'params': results.params,
+            })
 
-        # Print the results of the fitting procedure for the current backend
-        print(
-            f"backend={backend:>3s}, mse: {results.mse():.4f} - "
-            f"tsim_estep(s)={results.runtime_tot_estep:.4f} tsim_mstep(s)={results.runtime_tot_mstep:.4f}"
-        )
+            # Print the results of the fitting procedure for the current backend
+            print(
+                f"backend={backend:>3s}, mse: {results.mse():.4f} - "
+                f"tsim_estep(s)={results.runtime_tot_estep:.4f} tsim_mstep(s)={results.runtime_tot_mstep:.4f}"
+            )
 
-    records[lr] = temp
+        records[tp][lr] = temp
 
 # Convert the dict of dicts to a pandas dataframe (one row per lowrank and backend)
-timing_df = pd.DataFrame([item for sublist in records.values() for item in sublist.values()])
+
+results_first= pd.DataFrame([item for sublist in records['first'].values() 
+                for item in sublist.values()])
+results_first['rtype'] = 'first'
+
+
+results_warmup= pd.DataFrame([item for sublist in records['warmup'].values() 
+                for item in sublist.values()])
+results_warmup['rtype'] = 'warmup'
+
+
+timing_df = pd.concat([results_first, results_warmup], ignore_index=True)
+
 
 # %% [markdown]
 # ## Results
 #
-# One row per mesh size and backend. Times are in seconds. The MSE and
+# One row per mesh size. Times are in seconds. The MSE and
 # log-likelihood are on the log scale and should agree across backends
 # for the same mesh, up to floating-point differences.
 
-# %% Drop the parameters column
-timing_df.drop(columns="params")
+# %% results
+temp = timing_df.drop(columns="params")
+runtimes = temp.pivot(index=["lowrank"], columns=["backend", "rtype"], values=["ttot","mse", "llf"])
+print(runtimes.to_latex(float_format="%.2f"))
 
-# %% [markdown]
-# Total EM time (E-step + M-step) per mesh size, and the GPU speed-up.
+# %% spped-up (CPU / GPU) for the first fit and for the warmup fit (after JAX compilation)
+speedup_first = timing_df[timing_df['rtype'] == 'first'].pivot(index="lowrank", columns="backend", values="ttot")
+if "gpu" in speedup_first:
+    speedup_first["speed-up (cpu / gpu)"] = speedup_first["cpu"] / speedup_first["gpu"]
 
-# %%
-speedup = timing_df.pivot(index="lowrank", columns="backend", values="ttot")
-if "gpu" in speedup:
-    speedup["speed-up (cpu / gpu)"] = speedup["cpu"] / speedup["gpu"]
+speedup_first
 
-speedup
+
+speedup_warmup = timing_df[timing_df['rtype'] == 'warmup'].pivot(index="lowrank", columns="backend", values="ttot")
+if "gpu" in speedup_warmup:
+    speedup_warmup["speed-up (cpu / gpu)"] = speedup_warmup["cpu"] / speedup_warmup["gpu"]
+
+speedup_warmup
+

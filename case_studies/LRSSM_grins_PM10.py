@@ -118,7 +118,7 @@ for lr in lowrank:
 
 
     # Create the covariance function used to simulate the "truth"
-    cov_fun = matern_spde(latlon=False, nu=1, var=1, rescale=4)
+    cov_fun = matern_spde(latlon=False, nu=1, var=1, rescale=3e-5)
     cov_fun = cov_fun.setup(mesh_io, domain=domain)
     cov_funcs[lr] = cov_fun
 

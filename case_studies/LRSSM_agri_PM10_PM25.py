@@ -100,6 +100,9 @@ agri_grid["geometry"] = [Point(p[0], p[1]) for p in ct]  # (x,y) = (lat,lon)
 # Create the geopandas dataset
 agri_grid = geodf.GeoDataFrame(agri_grid, crs=4326)
 
+# import it from parquet file in the replication material 
+# agri_grid = geodf.read_parquet("data/agri_grid.parquet")
+
 # %% [markdown]
 # ### Station data (for estimation)
 #
@@ -121,7 +124,7 @@ shape = shape.to_crs(epsg=32632)
 #
 # A few categorical covariates are derived from the raw variables: the
 # season (from the date), a two-level `rain` indicator (from the
-# precipitation-type code `WE_precipitation_t`) and a coarse land-use
+# total precipitation code `WE_tot_precipitation`) and a coarse land-use
 # class. The `urban` class is only used on the prediction grid.
 #
 # Stations above the 96th percentile of altitude (mountain stations,
@@ -149,7 +152,7 @@ def urban(land_use):
         return 'Forest'
 
 def rain(precipitation):
-    if precipitation > 1:
+    if precipitation > 1e-3:
         return 'Rain'
     else:
         return 'No Rain'
@@ -158,7 +161,7 @@ def mask_altitude(altitude, threshold):
     return altitude <= threshold
 
 agri_points["season"] = agri_points["time"].apply(get_season)
-agri_points["rain"] = agri_points["WE_precipitation_t"].apply(rain)
+agri_points["rain"] = agri_points["WE_tot_precipitation"].apply(rain)
 
 thr = agri_points['Altitude'].quantile(0.96)
 agri_points["mask_altitude"] = agri_points["Altitude"].apply(lambda x: mask_altitude(x, thr))
@@ -204,8 +207,8 @@ domain = unary_union(agri_points["geometry"]).convex_hull.buffer(1e3)
 # variables. `standardize(...)` is applied inside the formula, so the
 # same scaling is reused when the model predicts on new data.
 #
-# Passing two formulas creates a bivariate model, with one latent spatial
-# field per pollutant. The model runs on the GPU in single precision
+# Passing two formulas creates a bivariate model, with two latent spatial
+# fields. The model runs on the GPU in single precision
 # (`float32`).
 
 # %%
@@ -213,7 +216,7 @@ import jax.numpy as jnp
 
 rhs = """1 + Altitude + season + rain + standardize(WE_temp_2m) + standardize(WE_wind_speed_10m_max) +
 standardize(WE_blh_layer_max) + standardize(WE_rh_mean) + standardize(LA_hvi) +
-standardize(EM_nh3_sum) + standardize(EM_nox_sum) + standardize(WE_precipitation_t)"""
+standardize(EM_nh3_sum) + standardize(EM_nox_sum) + standardize(WE_tot_precipitation)"""
 
 formulas = ["np.log(AQ_pm10) ~ " + rhs, "np.log(AQ_pm25) ~ " + rhs]
 
@@ -248,30 +251,67 @@ for pt, n in zip(model.points, names):
     cov_fun = SPDEApproxCov(latlon=False).setup(mesh_io, domain=[domain])
     cov_funs[n] = cov_fun
 
-# plot the mesh (use the fem_solver utlities)
-fig, ax = plt.subplots(1,2, figsize=(16, 8))
-cov_funs["AQ_pm10"].fem_solver.plot_mesh(ax=ax[0])
-ax[0].plot(model.points[0][:, 0], model.points[0][:, 1], "ro", label="Observation Points")
-ax[0].set_title("Mesh for $PM_{10}$")
-shape.boundary.plot(ax=ax[0], color="black", linewidth=1)
-ax[0].set_aspect("equal")
-ax[0].grid(True, linestyle="--", alpha=0.8)
+# %% [markdown]
+# The prediction area is the set of grid pixels whose altitude is at or
+# below the same threshold `thr` used for the stations. It is drawn on top
+# of the meshes as the union of the (0.1° × 0.1°) grid cells, so the
+# excluded Alpine valleys stay visible as holes/gaps.
 
-cov_funs["AQ_pm25"].fem_solver.plot_mesh(ax=ax[1])
-ax[1].plot(model.points[1][:, 0], model.points[1][:, 1], "ro", label="Observation Points")
-ax[1].set_title("Mesh for $PM_{2.5}$")
-shape.boundary.plot(ax=ax[1], color="black", linewidth=1)
-ax[1].set_aspect("equal")
-ax[1].grid(True, linestyle="--", alpha=0.8)
+# %% Prediction area: union of the grid cells below the altitude threshold
+from shapely.geometry import box
+
+# one row per pixel (the grid is repeated for every day)
+grid_px = agri_grid.drop_duplicates(subset=["Longitude", "Latitude"])
+
+# regular grid step (degrees) and integer cell indices, so that adjacent
+# cells share exactly the same edges and merge without slivers
+lon0, lat0 = grid_px["Longitude"].min(), grid_px["Latitude"].min()
+dlon_g = np.median(np.diff(np.unique(grid_px["Longitude"].round(6))))
+dlat_g = np.median(np.diff(np.unique(grid_px["Latitude"].round(6))))
+
+grid_px = grid_px[grid_px["Altitude"].apply(lambda x: mask_altitude(x, thr))]
+i_lon = np.rint((grid_px["Longitude"].to_numpy() - lon0) / dlon_g)
+i_lat = np.rint((grid_px["Latitude"].to_numpy() - lat0) / dlat_g)
+
+cells = [
+    box(lon0 + (i - 0.5) * dlon_g, lat0 + (j - 0.5) * dlat_g,
+        lon0 + (i + 0.5) * dlon_g, lat0 + (j + 0.5) * dlat_g)
+    for i, j in zip(i_lon, i_lat)
+]
+# densify the edges before projecting, so they follow the lon/lat lines in UTM
+pred_area = geodf.GeoSeries([unary_union(cells)], crs=4326).segmentize(dlon_g / 10).to_crs(epsg=32632)
+
+pred_area = pred_area.intersection(shape.buffer(27000).union_all()).intersection(domain)
+# %% plot the meshes with the prediction area (use the fem_solver utilities)
+from matplotlib.patches import Patch
+
+fig, ax = plt.subplots(1, 2, figsize=(16, 8))
+titles = {"AQ_pm10": "Mesh for $PM_{10}$", "AQ_pm25": "Mesh for $PM_{2.5}$"}
+
+for k, n in enumerate(names):
+    cov_funs[n].fem_solver.plot_mesh(ax=ax[k])
+    pred_area.plot(ax=ax[k], facecolor="tab:blue", edgecolor="tab:blue",
+                   alpha=0.25, linewidth=1, zorder=1)
+    ax[k].plot(model.points[k][:, 0], model.points[k][:, 1], "ro", label="Observation Points")
+    shape.boundary.plot(ax=ax[k], color="black", linewidth=1)
+    ax[k].set_title(titles[n])
+    ax[k].set_aspect("equal")
+    ax[k].grid(True, linestyle="--", alpha=0.8)
+
+    # rebuild the legend: plot_mesh's legend misses the extra layers
+    handles, labels = ax[k].get_legend_handles_labels()
+    handles += [Patch(facecolor="tab:blue", edgecolor="tab:blue", alpha=0.25)]
+    labels += [f"Prediction area (altitude ≤ {thr:.0f} m)"]
+    ax[k].legend(handles, labels, loc="upper left", fontsize=9)
 
 # %% [markdown]
 # ## Estimation
 #
 # The covariance functions are attached with `model.setup(...)`, and the
 # parameters are estimated by the EM algorithm. {class}`~geossm.stmodel.FitOptions`
-# caps the run at 50 iterations and stops earlier once the change of the
+# caps the run at 100 iterations and stops earlier once the change of the
 # log-likelihood per observed value, $|\ell_k - \ell_{k-1}| / n_{obs}$,
-# falls below $10^{-3}$.
+# falls below $10^{-4}$.
 
 # %% fit the model
 from geossm.stmodel import FitOptions
@@ -280,7 +320,7 @@ from geossm.stmodel import FitOptions
 model = model.setup(cov_fun=[cov_funs["AQ_pm10"], cov_funs["AQ_pm25"]])
 
 # Set the options for the fitting procedure
-opt = FitOptions(max_iter=50, tol_relat=1e-4)
+opt = FitOptions(max_iter=100, tol_relat=1e-4)
 results = model.fit(options=opt)
 print(results)
 
@@ -309,7 +349,7 @@ print(results)  # results.summary()
 # %%
 # project to meters (EPSG:32632) for distance-based operations
 agri_grid = agri_grid.to_crs(epsg=32632)
-agri_grid['rain'] = agri_grid['WE_precipitation_t'].apply(rain)
+agri_grid['rain'] = agri_grid['WE_tot_precipitation'].apply(rain)
 agri_grid['urban'] = agri_grid['LA_land_use'].apply(urban)
 agri_grid['season'] = agri_grid['time'].apply(get_season)
 agri_grid['mask_altitude'] = agri_grid['Altitude'].apply(lambda x: mask_altitude(x, thr))  # apply the altitude mask
@@ -333,6 +373,10 @@ prediction = prediction.back_transform(g_invs=[jnp.exp, jnp.exp])
 results = results.back_transform(g_invs=[jnp.exp, jnp.exp])
 print(prediction)
 
+# Compute the RMSE in original units
+rmse = [jnp.sqrt(jnp.nanmean(r**2))for r in results.residuals_back_list]
+print(f'{names[0]} RMSE: {rmse[0]:.2f} µg/m³, {names[1]} RMSE: {rmse[1]:.2f} µg/m³')
+
 # %% [markdown]
 # ### Monthly PM10 maps
 #
@@ -346,7 +390,7 @@ print(prediction)
 from matplotlib.colors import Normalize
 from pyproj import Transformer
 
-# time lenght
+# time length
 T = len(prediction.timestamps[0])
 
 # number of points

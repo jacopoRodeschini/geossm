@@ -4,6 +4,7 @@
 @author: jacopo
 """
 
+# %% [Imports]
 import pickle
 import gmsh
 import pygmsh
