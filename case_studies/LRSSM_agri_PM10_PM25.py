@@ -100,6 +100,8 @@ agri_grid["geometry"] = [Point(p[0], p[1]) for p in ct]  # (x,y) = (lat,lon)
 # Create the geopandas dataset
 agri_grid = geodf.GeoDataFrame(agri_grid, crs=4326)
 
+# import it from parquet file in the replication material 
+# agri_grid = geodf.read_parquet("data/agri_grid.parquet")
 
 # %% [markdown]
 # ### Station data (for estimation)
@@ -122,7 +124,7 @@ shape = shape.to_crs(epsg=32632)
 #
 # A few categorical covariates are derived from the raw variables: the
 # season (from the date), a two-level `rain` indicator (from the
-# precipitation-type code `WE_precipitation_t`) and a coarse land-use
+# total precipitation code `WE_tot_precipitation`) and a coarse land-use
 # class. The `urban` class is only used on the prediction grid.
 #
 # Stations above the 96th percentile of altitude (mountain stations,
@@ -150,7 +152,7 @@ def urban(land_use):
         return 'Forest'
 
 def rain(precipitation):
-    if precipitation > 1:
+    if precipitation > 1e-3:
         return 'Rain'
     else:
         return 'No Rain'
@@ -159,7 +161,7 @@ def mask_altitude(altitude, threshold):
     return altitude <= threshold
 
 agri_points["season"] = agri_points["time"].apply(get_season)
-agri_points["rain"] = agri_points["WE_precipitation_t"].apply(rain)
+agri_points["rain"] = agri_points["WE_tot_precipitation"].apply(rain)
 
 thr = agri_points['Altitude'].quantile(0.96)
 agri_points["mask_altitude"] = agri_points["Altitude"].apply(lambda x: mask_altitude(x, thr))
@@ -205,8 +207,8 @@ domain = unary_union(agri_points["geometry"]).convex_hull.buffer(1e3)
 # variables. `standardize(...)` is applied inside the formula, so the
 # same scaling is reused when the model predicts on new data.
 #
-# Passing two formulas creates a bivariate model, with one latent spatial
-# field per pollutant. The model runs on the GPU in single precision
+# Passing two formulas creates a bivariate model, with two latent spatial
+# fields. The model runs on the GPU in single precision
 # (`float32`).
 
 # %%
@@ -214,7 +216,7 @@ import jax.numpy as jnp
 
 rhs = """1 + Altitude + season + rain + standardize(WE_temp_2m) + standardize(WE_wind_speed_10m_max) +
 standardize(WE_blh_layer_max) + standardize(WE_rh_mean) + standardize(LA_hvi) +
-standardize(EM_nh3_sum) + standardize(EM_nox_sum) + standardize(WE_precipitation_t)"""
+standardize(EM_nh3_sum) + standardize(EM_nox_sum) + standardize(WE_tot_precipitation)"""
 
 formulas = ["np.log(AQ_pm10) ~ " + rhs, "np.log(AQ_pm25) ~ " + rhs]
 
@@ -307,9 +309,9 @@ for k, n in enumerate(names):
 #
 # The covariance functions are attached with `model.setup(...)`, and the
 # parameters are estimated by the EM algorithm. {class}`~geossm.stmodel.FitOptions`
-# caps the run at 50 iterations and stops earlier once the change of the
+# caps the run at 100 iterations and stops earlier once the change of the
 # log-likelihood per observed value, $|\ell_k - \ell_{k-1}| / n_{obs}$,
-# falls below $10^{-3}$.
+# falls below $10^{-4}$.
 
 # %% fit the model
 from geossm.stmodel import FitOptions
@@ -347,7 +349,7 @@ print(results)  # results.summary()
 # %%
 # project to meters (EPSG:32632) for distance-based operations
 agri_grid = agri_grid.to_crs(epsg=32632)
-agri_grid['rain'] = agri_grid['WE_precipitation_t'].apply(rain)
+agri_grid['rain'] = agri_grid['WE_tot_precipitation'].apply(rain)
 agri_grid['urban'] = agri_grid['LA_land_use'].apply(urban)
 agri_grid['season'] = agri_grid['time'].apply(get_season)
 agri_grid['mask_altitude'] = agri_grid['Altitude'].apply(lambda x: mask_altitude(x, thr))  # apply the altitude mask
@@ -371,6 +373,9 @@ prediction = prediction.back_transform(g_invs=[jnp.exp, jnp.exp])
 results = results.back_transform(g_invs=[jnp.exp, jnp.exp])
 print(prediction)
 
+# Compute the RMSE in original units
+rmse = [jnp.sqrt(jnp.nanmean(r**2))for r in results.residuals_back_list]
+print(f'{names[0]} RMSE: {rmse[0]:.2f} µg/m³, {names[1]} RMSE: {rmse[1]:.2f} µg/m³')
 
 # %% [markdown]
 # ### Monthly PM10 maps
@@ -385,7 +390,7 @@ print(prediction)
 from matplotlib.colors import Normalize
 from pyproj import Transformer
 
-# time lenght
+# time length
 T = len(prediction.timestamps[0])
 
 # number of points

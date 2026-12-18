@@ -232,7 +232,7 @@ if __name__ == "__main__":
                         "T": dims["T"],
                         "tsim_mean": tmean,
                         "tsim_std": tstd,
-                        "tsim_median": np.nanmedian(times),
+                        "tsim_median": np.nanmedian(times.sum(axis=1)),
                         "peak_rss_delta_mb": peak_rss_mb,
                         "peak_gpu_delta_mb": peak_gpu_mb,
                     }
@@ -259,11 +259,20 @@ if __name__ == "__main__":
 # except RuntimeError:
 #     has_gpu = False
 
+# # Baseline dimensions, held fixed while sweeping one dimension at a time
+# p_base, q_base, b_base, T_base = 500, 250, 3, 1000
+
+# sweeps = {
+#     "T": {"values": [100, 200, 500, 1000, 2000, 5000, 10000], "fixed": {"p": p_base, "q": q_base, "b": b_base}},
+#     "p": {"values": [50, 100, 200, 500, 1000, 2000], "fixed": {"q": q_base, "b": b_base, "T": T_base}},
+#     "q": {"values": [50, 100, 200, 500, 1000], "fixed": {"p": p_base, "b": b_base, "T": T_base}},
+# }
+
 # backends = ["cpu", "gpu"] if has_gpu else ["cpu"]
     
 # n_mc = 10
 
-# timing_df = pd.read_pickle("examples/timing_filter.pkl")
+# timing_df = pd.read_pickle("timing_filter.pkl")
 # fig, axes = plt.subplots(1, 3, figsize=(18, 5))
 # for ax, sweep_name in zip(axes, ["T", "p", "q"]):
 #     sub = timing_df[timing_df["sweep"] == sweep_name]
@@ -279,13 +288,13 @@ if __name__ == "__main__":
 #             label=backend.upper(),
 #         )
 #     ax.set_xlabel(sweep_name)
-#     ax.set_ylabel("Simulation time (s)")
+#     ax.set_ylabel("Runtime (s)")
 #     ax.set_title(f"Runtime vs {sweep_name}")
 #     ax.set_yscale("log")
 #     ax.grid(True, alpha=0.3)
 #     ax.legend()
 
-# fig.suptitle(f"CPU vs GPU filter time (median over {n_mc} MC repetitions)")
+# fig.suptitle(f"CPU vs GPU .smoother() runtime; median over {n_mc} MC repetitions")
 # fig.tight_layout()
 # plt.show()
 
